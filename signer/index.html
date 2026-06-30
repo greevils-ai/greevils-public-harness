@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/greevils-logo.ico" type="image/x-icon">
+<title>Greevil Management Page</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e222b;
+    --border: #2a2f3a;
+    --text: #e6e8ec;
+    --muted: #8b919e;
+    --accent: #5b8cff;
+    --accent-soft: #5b8cff22;
+    --green: #2ecc71;
+    --red: #e5484d;
+    --radius: 14px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f5f6f8;
+      --panel: #ffffff;
+      --panel-2: #f0f2f5;
+      --border: #e2e5ea;
+      --text: #1a1d23;
+      --muted: #6b7280;
+      --accent-soft: #5b8cff18;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    max-width: 720px; margin: 0 auto; padding: 2rem 1rem 4rem;
+    line-height: 1.5; background: var(--bg); color: var(--text);
+  }
+  header { display: flex; align-items: center; gap: .7rem; margin-bottom: 1.5rem; }
+  header h1 { font-size: 1.35rem; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+  .badge {
+    display: inline-flex; align-items: center; gap: .4rem;
+    font-size: .72rem; color: var(--muted); margin-left: auto;
+    background: var(--panel); border: 1px solid var(--border);
+    padding: .3rem .6rem; border-radius: 999px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--green); box-shadow: 0 0 0 0 #2ecc7166; animation: pulse 2s infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 #2ecc7166; }
+    70% { box-shadow: 0 0 0 6px #2ecc7100; }
+    100% { box-shadow: 0 0 0 0 #2ecc7100; }
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 1.1rem 1.2rem; margin: 1rem 0;
+  }
+  .card h2 {
+    font-size: .82rem; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin: 0 0 .8rem; font-weight: 600;
+  }
+  .muted { color: var(--muted); font-size: .85rem; }
+  .row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+
+  /* address */
+  .addr-line { display: flex; align-items: center; gap: .5rem; margin-top: .5rem; }
+  code {
+    word-break: break-all; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: .82rem; background: var(--panel-2); padding: .35rem .55rem;
+    border-radius: 8px; border: 1px solid var(--border);
+  }
+  .copy-btn { padding: .35rem .5rem; font-size: .75rem; }
+  .portfolio-link {
+    display: inline-flex; align-items: center; gap: .3rem; margin-top: .5rem;
+    font-size: .82rem; font-weight: 550; color: var(--accent); text-decoration: none;
+  }
+  .portfolio-link:hover { text-decoration: underline; }
+
+  /* balance grid */
+  .balances { display: grid; grid-template-columns: repeat(3, 1fr); gap: .7rem; margin-top: .9rem; }
+  @media (max-width: 520px) { .balances { grid-template-columns: 1fr 1fr; } }
+  .bal {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: .7rem .8rem;
+  }
+  .bal .label { font-size: .7rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .bal .value { font-size: 1.15rem; font-weight: 650; margin-top: .25rem; font-variant-numeric: tabular-nums; }
+  .bal .unit { font-size: .72rem; color: var(--muted); font-weight: 500; margin-left: .2rem; }
+  .bal.flash { animation: flash .8s ease; }
+  @keyframes flash { 0% { background: var(--accent-soft); } 100% { background: var(--panel-2); } }
+  .bal.accent { border-color: var(--accent); }
+
+  /* buttons */
+  button {
+    font: inherit; font-weight: 550; padding: .55rem 1rem; border-radius: 9px;
+    border: 1px solid var(--border); cursor: pointer; background: var(--panel-2);
+    color: var(--text); transition: filter .12s, opacity .12s;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.12); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { background: transparent; border-color: var(--red); color: var(--red); }
+  button.danger:hover:not(:disabled) { background: var(--red); color: #fff; filter: none; }
+  input {
+    font: inherit; padding: .55rem .6rem; border-radius: 9px;
+    border: 1px solid var(--border); width: 12rem; background: var(--panel-2); color: var(--text);
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+
+  #logs {
+    white-space: pre-wrap; overflow: auto; max-height: 24rem;
+    background: var(--panel-2); border: 1px solid var(--border);
+    padding: .75rem; border-radius: 10px; margin-top: .75rem;
+    font-family: ui-monospace, monospace; font-size: .78rem;
+  }
+  #log {
+    white-space: pre-wrap; background: var(--panel-2); border: 1px solid var(--border);
+    padding: .7rem .8rem; border-radius: 10px; min-height: 1.4rem;
+    font-family: ui-monospace, monospace; font-size: .82rem;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Greevil Management Page</h1>
+  <span class="badge"><span id="livedot" class="dot"></span><span id="livetext">connecting…</span></span>
+</header>
+
+<div class="card">
+  <h2>Agent Account</h2>
+  <p class="muted" style="margin:.2rem 0 0">Generated inside the TEE. Fund it on Arbitrum with USDC (to trade) + ETH (for gas).</p>
+  <div class="addr-line">
+    <code id="address">loading…</code>
+    <button id="copyaddr" class="copy-btn" title="Copy address">Copy</button>
+  </div>
+  <div class="addr-line">
+    <a id="portfolio" class="portfolio-link" href="#" target="_blank" rel="noopener" style="display:none">View portfolio ↗</a>
+  </div>
+  <div class="balances">
+    <div class="bal accent" id="bal-agent-usdc">
+      <div class="label">Arbitrum USDC</div>
+      <div class="value">—</div>
+    </div>
+    <div class="bal" id="bal-agent-eth">
+      <div class="label">Arbitrum ETH</div>
+      <div class="value">—</div>
+    </div>
+    <div class="bal accent" id="bal-hl">
+      <div class="label">Hyperliquid value</div>
+      <div class="value">—</div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Master Account</h2>
+  <div class="row">
+    <button id="connect" class="primary">Connect wallet</button>
+    <span id="wallet" class="muted"></span>
+  </div>
+  <p class="muted" style="margin:.6rem 0 0">Connect your master account — it signs every request and receives funds when you give up.</p>
+  <div class="balances" id="wallet-balances" style="display:none">
+    <div class="bal" id="bal-wallet-usdc">
+      <div class="label">Arbitrum USDC</div>
+      <div class="value">—</div>
+    </div>
+    <div class="bal" id="bal-wallet-eth">
+      <div class="label">Arbitrum ETH</div>
+      <div class="value">—</div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Deposit to Hyperliquid</h2>
+  <p class="muted" style="margin:0 0 .8rem">Moves the agent's Arbitrum USDC into Hyperliquid. Leave blank to deposit the full balance.</p>
+  <div class="row">
+    <input id="amount" type="number" min="0" step="any" placeholder="amount (USDC)">
+    <button id="deposit" class="primary" disabled>Deposit</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Sign ownership claim</h2>
+  <p class="muted" style="margin:0 0 .8rem">Signs a message binding this agent account to your subnet hotkey, so you can claim it on-chain with <code>greevils commit</code>. The agent key never leaves the TEE.</p>
+  <div class="row">
+    <input id="hotkey" type="text" placeholder="hotkey ss58" style="width:22rem">
+    <button id="signclaim" class="primary" disabled>Sign claim</button>
+  </div>
+  <div id="claim-out" style="display:none; margin-top:.9rem">
+    <div class="muted" style="margin-bottom:.3rem">Run this to commit on-chain:</div>
+    <div class="addr-line">
+      <code id="claim-cmd"></code>
+      <button id="copyclaim" class="copy-btn" title="Copy command">Copy</button>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Give up</h2>
+  <p class="muted" style="margin:0 0 .8rem">Closes all positions, withdraws everything to your master account, then stops the agent. Cannot be undone.</p>
+  <button id="giveup" class="danger" disabled>Give up &amp; withdraw</button>
+</div>
+
+<div class="card">
+  <h2>Status</h2>
+  <div id="log">—</div>
+</div>
+
+<div class="card">
+  <h2>Logs</h2>
+  <p class="muted" style="margin:0">The most recent log lines (agent + harness), kept in memory on the instance.</p>
+  <div class="row" style="margin-top:.7rem">
+    <button id="refreshlogs" disabled>Refresh logs</button>
+    <button id="clearlogs">Clear logs</button>
+  </div>
+  <pre id="logs"></pre>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let account = null;
+const BALANCE_POLL_MS = 12000;
+
+function log(msg) { $("log").textContent = msg; }
+
+const fmt = (n, dp) => {
+  const v = Number(n);
+  if (!isFinite(v)) return "—";
+  return v.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+};
+const short = (a) => a ? a.slice(0, 6) + "…" + a.slice(-4) : "";
+
+// Update a .bal tile's value, flashing it if the displayed text changed.
+function setBal(id, text, unit) {
+  const el = $(id);
+  const valEl = el.querySelector(".value");
+  const next = unit ? `${text}<span class="unit">${unit}</span>` : text;
+  if (valEl.innerHTML !== next) {
+    valEl.innerHTML = next;
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+  }
+}
+
+async function loadAddress() {
+  try {
+    const j = await (await fetch("/address")).json();
+    $("address").textContent = j.address;
+    const p = $("portfolio");
+    p.href = "https://app.greevils.ai/portfolio/" + j.address;
+    p.style.display = "";
+  } catch (e) { $("address").textContent = "error: " + e; }
+}
+
+function setLive(on) {
+  $("livedot").className = "dot" + (on ? " live" : "");
+  $("livetext").textContent = on ? "live" : "offline";
+}
+
+async function refreshBalances() {
+  try {
+    const url = account ? "/balances?wallet=" + encodeURIComponent(account) : "/balances";
+    const j = await (await fetch(url)).json();
+    setLive(true);
+
+    const a = j.agent_arbitrum || {};
+    setBal("bal-agent-usdc", "error" in a ? "—" : fmt(a.usdc, 2), "error" in a ? "" : "USDC");
+    setBal("bal-agent-eth", "error" in a ? "—" : fmt(a.eth, 5), "error" in a ? "" : "ETH");
+
+    const hl = j.hyperliquid || {};
+    setBal("bal-hl", "error" in hl ? "—" : "$" + fmt(hl.account_value, 2), "");
+
+    if (account) {
+      $("wallet-balances").style.display = "";
+      const w = j.wallet_arbitrum || {};
+      setBal("bal-wallet-usdc", "error" in w ? "—" : fmt(w.usdc, 2), "error" in w ? "" : "USDC");
+      setBal("bal-wallet-eth", "error" in w ? "—" : fmt(w.eth, 5), "error" in w ? "" : "ETH");
+    }
+  } catch (e) {
+    setLive(false);
+  }
+}
+
+function setEnabled(on) {
+  $("deposit").disabled = $("giveup").disabled = $("refreshlogs").disabled = $("signclaim").disabled = !on;
+}
+
+async function connect() {
+  if (!window.ethereum) { log("No injected wallet found. Install MetaMask."); return; }
+  try {
+    const accs = await window.ethereum.request({ method: "eth_requestAccounts" });
+    account = accs[0];
+    $("wallet").textContent = "connected: " + short(account);
+    $("connect").textContent = "Connected";
+    setEnabled(true);
+    refreshBalances();
+  } catch (e) { log("connect failed: " + (e.message || e)); }
+}
+
+async function signedHeaders(action) {
+  const ch = await (await fetch("/challenge")).json();
+  const message = ch.message_format.replace("<action>", action).replace("<nonce>", ch.nonce);
+  const signature = await window.ethereum.request({
+    method: "personal_sign", params: [message, account],
+  });
+  return { "X-Auth-Nonce": ch.nonce, "X-Auth-Signature": signature, "Content-Type": "application/json" };
+}
+
+async function postAuthed(path, action, body) {
+  if (!account) { log("connect a wallet first"); return; }
+  setEnabled(false);
+  try {
+    log("requesting signature…");
+    const headers = await signedHeaders(action);
+    log("sending " + action + "…");
+    const r = await fetch(path, { method: "POST", headers, body: body ? JSON.stringify(body) : null });
+    const text = await r.text();
+    log((r.ok ? "OK " : "ERROR " + r.status + " ") + text);
+    refreshBalances();
+  } catch (e) {
+    log(action + " failed: " + (e.message || e));
+  } finally {
+    setEnabled(!!account);
+  }
+}
+
+async function signClaim() {
+  if (!account) { log("connect a wallet first"); return; }
+  const hotkey = $("hotkey").value.trim();
+  if (!hotkey) { log("enter your hotkey ss58"); return; }
+  $("signclaim").disabled = true;
+  try {
+    log("requesting signature…");
+    const headers = await signedHeaders("sign-claim");
+    log("signing claim…");
+    const r = await fetch("/sign-claim", { method: "POST", headers, body: JSON.stringify({ hotkey_ss58: hotkey }) });
+    const text = await r.text();
+    if (!r.ok) { log("ERROR " + r.status + " " + text); return; }
+    const j = JSON.parse(text);
+    $("claim-cmd").textContent =
+      `greevils commit --hl-address ${j.hl_address} --signature ${j.signature}`;
+    $("claim-out").style.display = "";
+    log("claim signed for " + short(hotkey));
+  } catch (e) {
+    log("sign-claim failed: " + (e.message || e));
+  } finally {
+    $("signclaim").disabled = !account;
+  }
+}
+
+async function refreshLogs() {
+  if (!account) { log("connect a wallet first"); return; }
+  $("refreshlogs").disabled = true;
+  try {
+    log("requesting signature…");
+    const headers = await signedHeaders("logs");
+    const r = await fetch("/logs?n=1000", { headers });
+    const text = await r.text();
+    if (r.ok) { $("logs").textContent = text; $("logs").scrollTop = $("logs").scrollHeight; log("logs updated"); }
+    else { log("ERROR " + r.status + " " + text); }
+  } catch (e) {
+    log("logs failed: " + (e.message || e));
+  } finally {
+    $("refreshlogs").disabled = !account;
+  }
+}
+
+$("connect").onclick = connect;
+$("signclaim").onclick = signClaim;
+$("copyclaim").onclick = async () => {
+  const c = $("claim-cmd").textContent;
+  try { await navigator.clipboard.writeText(c); $("copyclaim").textContent = "Copied"; setTimeout(() => $("copyclaim").textContent = "Copy", 1200); }
+  catch { log("copy failed"); }
+};
+$("refreshlogs").onclick = refreshLogs;
+$("clearlogs").onclick = () => { $("logs").textContent = ""; log("logs cleared"); };
+$("copyaddr").onclick = async () => {
+  const a = $("address").textContent;
+  try { await navigator.clipboard.writeText(a); $("copyaddr").textContent = "Copied"; setTimeout(() => $("copyaddr").textContent = "Copy", 1200); }
+  catch { log("copy failed"); }
+};
+$("deposit").onclick = () => {
+  const v = $("amount").value;
+  postAuthed("/deposit", "deposit", v ? { amount: Number(v) } : null);
+};
+$("giveup").onclick = () => {
+  if (confirm("Close all positions and withdraw everything to your master account? This stops the agent permanently.")) {
+    postAuthed("/giveup", "giveup", null);
+  }
+};
+
+loadAddress();
+refreshBalances();
+setInterval(refreshBalances, BALANCE_POLL_MS);
+
+window.ethereum?.on?.("accountsChanged", (a) => {
+  account = a[0] || null;
+  $("wallet").textContent = account ? "connected: " + short(account) : "";
+  $("connect").textContent = account ? "Connected" : "Connect wallet";
+  if (!account) $("wallet-balances").style.display = "none";
+  setEnabled(!!account);
+  refreshBalances();
+});
+</script>
+</body>
+</html>

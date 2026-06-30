@@ -1,0 +1,15 @@
+# Installed INTO the image; used by harness.py to decrypt the participant's agent.
+# Pin an exact version (ideally with --require-hashes) for a reproducible image digest.
+cryptography==49.0.0
+hyperliquid-python-sdk==0.24.0
+# harness.py serves the TEE-generated account address over HTTP.
+fastapi==0.136.3
+uvicorn==0.49.0
+# web3: POST /deposit signs+broadcasts the Arbitrum USDC->bridge transfer.
+web3==7.6.0
+# Deterministic trading account: the harness wraps/unwraps its persisted key with Cloud KMS,
+# authenticating to KMS via Workload Identity Federation on its CS attestation token. requests is
+# used for the API + supervisor token-endpoint calls. (See workload/DETERMINISTIC_ACCOUNT.md.)
+google-cloud-kms==3.1.1
+google-auth==2.38.0
+requests==2.32.3
