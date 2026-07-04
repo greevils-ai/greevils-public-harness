@@ -17,7 +17,7 @@ This process holds the secret and never runs participant code. It:
     withdrawal/transfer surface). Trading policy -- which coins, how much leverage -- is NOT
     enforced here; it changes frequently and is checked downstream by the validator. The agent has
     no key, so this API is its only path to the account.
-  * Serves the participant API/UI on :8080 (deposit / give-up / sign-claim, MASTER_ACCOUNT-signed)
+  * Serves the participant API/UI on :8080 (deposit / withdraw / give-up / sign-claim, MASTER_ACCOUNT-signed)
     plus the public GET /agent (agent hash) and GET /address/balances.
   * On give-up or shutdown, closes positions and sweeps the balance to MASTER_ACCOUNT.
 """
@@ -222,12 +222,6 @@ def compute_harness_hash() -> str:
 # Account operations -- Hyperliquid (perp) + Arbitrum (deposit)
 # =============================================================================
 
-def account_value(info, address: str) -> float:
-    """Total perp account value in USDC (equity), from the Hyperliquid info endpoint."""
-    state = info.user_state(address)
-    return float(state["marginSummary"]["accountValue"])
-
-
 def arbitrum_balances(address: str) -> dict:
     """Read an address's Arbitrum USDC + native ETH balance via the Arbitrum RPC."""
     addr = Web3.to_checksum_address(address)
@@ -263,6 +257,34 @@ def deposit_to_bridge(account, amount_usdc: Optional[float] = None) -> dict:
     amount = _to_usdc(amount_raw)
     print(f"{_ts()} deposit: sent {amount} USDC to HL bridge, tx={tx_hash.hex()}", flush=True)
     return {"tx_hash": tx_hash.hex(), "amount_usdc": amount}
+
+
+def withdraw_amount(exchange, account, master_account: str, amount_usdc: float) -> dict:
+    """Withdraw a SPECIFIC amount of the withdrawable balance to master_account (Arbitrum).
+
+    Unlike give-up, this leaves open positions and the running agent alone -- it just moves part of
+    the free balance out. The destination is ALWAYS master_account (the authorized signer), never a
+    caller-supplied address, so a partial withdrawal can no more redirect funds than give-up can; the
+    amount is the only participant-controlled field. Hyperliquid deducts its own withdrawal fee and
+    enforces its own minimum -- a rejection (HTTP 200 with an error body) surfaces via hl_response_error.
+    """
+    if not isinstance(amount_usdc, (int, float)) or isinstance(amount_usdc, bool) or amount_usdc <= 0:
+        raise ValueError("amount must be a positive number of USDC")
+    try:
+        withdrawable = float(exchange.info.user_state(account.address).get("withdrawable", 0) or 0)
+    except Exception as e:
+        raise ValueError(f"could not read the withdrawable balance: {e}")
+    amount = round(float(amount_usdc), USDC_DECIMALS)
+    if amount > withdrawable:
+        raise ValueError(f"amount ({amount} USDC) exceeds the withdrawable balance "
+                         f"({withdrawable} USDC)")
+
+    result = exchange.withdraw_from_bridge(amount, master_account)
+    err = hl_response_error(result)
+    if err:
+        raise ValueError(f"Hyperliquid rejected the withdrawal: {err}")
+    print(f"{_ts()} withdrew {amount} USDC to {master_account} (Arbitrum)", flush=True)
+    return {"status": "withdrawn", "amount_usdc": amount, "destination": master_account}
 
 
 # Wind-down may be triggered from the API thread (POST /giveup) or the main thread (shutdown).
@@ -461,6 +483,7 @@ def build_app(account, exchange, master_account: str, agent_hash: str, harness_h
       GET  /balances   -- agent Arbitrum + Hyperliquid balances; public
       GET  /challenge  -- issue a one-time auth nonce; public
       POST /deposit    -- move the account's Arbitrum USDC into Hyperliquid; authenticated
+      POST /withdraw   -- withdraw a specific amount to MASTER_ACCOUNT (agent keeps running); authenticated
       POST /giveup     -- close positions, withdraw to MASTER_ACCOUNT, stop; authenticated
       POST /sign-claim -- sign an on-chain ownership claim for a hotkey; authenticated
     """
@@ -516,7 +539,11 @@ def build_app(account, exchange, master_account: str, agent_hash: str, harness_h
         except Exception as e:
             out["agent_arbitrum"] = {"error": str(e)}
         try:
-            out["hyperliquid"] = {"account_value": account_value(exchange.info, account.address)}
+            state = exchange.info.user_state(account.address)
+            out["hyperliquid"] = {
+                "account_value": float(state["marginSummary"]["accountValue"]),
+                "withdrawable": float(state.get("withdrawable", 0) or 0),
+            }
         except Exception as e:
             out["hyperliquid"] = {"error": str(e)}
         if wallet:
@@ -555,6 +582,24 @@ def build_app(account, exchange, master_account: str, agent_hash: str, harness_h
         with trade_lock:
             try:
                 return deposit_to_bridge(account, amount)
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/withdraw")
+    def withdraw(body: Optional[dict] = Body(default=None),
+                 x_auth_nonce: Optional[str] = Header(default=None),
+                 x_auth_signature: Optional[str] = Header(default=None)):
+        # Partial withdrawal: move a specific amount of the withdrawable balance to MASTER_ACCOUNT
+        # WITHOUT giving up -- positions stay open and the agent keeps running. Same fixed destination
+        # as give-up (master_account); the amount is the only participant-controlled field.
+        authorize("withdraw", x_auth_nonce, x_auth_signature)
+        if given_up.is_set():
+            raise HTTPException(status_code=409,
+                                detail="agent has given up; wind-down already sweeps the balance")
+        amount = (body or {}).get("amount")
+        with trade_lock:
+            try:
+                return withdraw_amount(exchange, account, master_account, amount)
             except Exception as e:
                 raise HTTPException(status_code=400, detail=str(e))
 

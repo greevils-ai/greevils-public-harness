@@ -150,6 +150,10 @@
       <div class="label">Hyperliquid value</div>
       <div class="value">—</div>
     </div>
+    <div class="bal" id="bal-hl-withdrawable">
+      <div class="label">Withdrawable</div>
+      <div class="value">—</div>
+    </div>
   </div>
 </div>
 
@@ -179,6 +183,17 @@
     <input id="amount" type="number" min="0" step="any" placeholder="amount (USDC)">
     <button id="deposit" class="primary" disabled>Deposit</button>
   </div>
+</div>
+
+<div class="card">
+  <h2>Withdraw to master account</h2>
+  <p class="muted" style="margin:0 0 .8rem">Withdraws a specific amount of the withdrawable balance to your master account, on Arbitrum. Positions stay open and the agent keeps running. Use <strong>Give up</strong> below to close everything.</p>
+  <div class="row">
+    <input id="wamount" type="number" min="0" step="any" placeholder="amount (USDC)">
+    <button id="wmax" disabled>Max</button>
+    <button id="withdraw" class="primary" disabled>Withdraw</button>
+  </div>
+  <p class="muted" style="margin:.6rem 0 0">Withdrawable: <span id="wavail">—</span> USDC. Hyperliquid deducts its own withdrawal fee.</p>
 </div>
 
 <div class="card">
@@ -221,6 +236,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let account = null;
+let withdrawable = null;   // latest Hyperliquid withdrawable (USDC), from /balances
 const BALANCE_POLL_MS = 12000;
 
 function log(msg) { $("log").textContent = msg; }
@@ -270,6 +286,10 @@ async function refreshBalances() {
 
     const hl = j.hyperliquid || {};
     setBal("bal-hl", "error" in hl ? "—" : "$" + fmt(hl.account_value, 2), "");
+    withdrawable = "error" in hl ? null : Number(hl.withdrawable);
+    setBal("bal-hl-withdrawable", withdrawable == null ? "—" : fmt(withdrawable, 2),
+           withdrawable == null ? "" : "USDC");
+    $("wavail").textContent = withdrawable == null ? "—" : fmt(withdrawable, 2);
 
     if (account) {
       $("wallet-balances").style.display = "";
@@ -283,7 +303,8 @@ async function refreshBalances() {
 }
 
 function setEnabled(on) {
-  $("deposit").disabled = $("giveup").disabled = $("refreshlogs").disabled = $("signclaim").disabled = !on;
+  $("deposit").disabled = $("withdraw").disabled = $("wmax").disabled =
+    $("giveup").disabled = $("refreshlogs").disabled = $("signclaim").disabled = !on;
 }
 
 async function connect() {
@@ -383,6 +404,15 @@ $("copyaddr").onclick = async () => {
 $("deposit").onclick = () => {
   const v = $("amount").value;
   postAuthed("/deposit", "deposit", v ? { amount: Number(v) } : null);
+};
+$("wmax").onclick = () => { if (withdrawable != null) $("wamount").value = withdrawable; };
+$("withdraw").onclick = () => {
+  const v = Number($("wamount").value);
+  if (!(v > 0)) { log("enter an amount greater than 0"); return; }
+  if (withdrawable != null && v > withdrawable) {
+    log("amount exceeds the withdrawable balance (" + fmt(withdrawable, 2) + " USDC)"); return;
+  }
+  postAuthed("/withdraw", "withdraw", { amount: v });
 };
 $("giveup").onclick = () => {
   if (confirm("Close all positions and withdraw everything to your master account? This stops the agent permanently.")) {
