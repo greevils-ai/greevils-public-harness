@@ -262,6 +262,17 @@
 </div>
 
 <div class="card">
+  <h2>Withdraw ETH to master account</h2>
+  <p class="muted" style="margin:0 0 .8rem">Sends the agent's Arbitrum ETH (its gas balance) to your master account, on Arbitrum. Leave blank — or press <strong>Max</strong> — to sweep the whole balance minus gas. The agent keeps running.</p>
+  <div class="row">
+    <input id="weamount" type="number" min="0" step="any" placeholder="amount (ETH)">
+    <button id="wemax" disabled>Max</button>
+    <button id="withdraweth" class="primary" disabled>Withdraw ETH</button>
+  </div>
+  <p class="muted" style="margin:.6rem 0 0">Agent ETH: <span id="weavail">—</span> ETH. On a full sweep a little (~0.00001 ETH + gas) is held back so the account is never fully drained.</p>
+</div>
+
+<div class="card">
   <h2>Sign ownership claim</h2>
   <p class="muted" style="margin:0 0 .8rem">Signs a message binding this agent account to your subnet hotkey, so you can claim it on-chain with <code>greevils commit</code>. The agent key never leaves the TEE.</p>
   <div class="row">
@@ -279,7 +290,7 @@
 
 <div class="card">
   <h2>Give up</h2>
-  <p class="muted" style="margin:0 0 .8rem">Closes all positions, withdraws everything to your master account, then stops the agent. Cannot be undone.</p>
+  <p class="muted" style="margin:0 0 .8rem">Closes all positions, withdraws everything — USDC and ETH — to your master account, then stops the agent. Cannot be undone.</p>
   <button id="giveup" class="danger" disabled>Give up &amp; withdraw</button>
 </div>
 
@@ -302,6 +313,7 @@
 const $ = (id) => document.getElementById(id);
 let account = null;
 let withdrawable = null;   // latest Hyperliquid withdrawable (USDC), from /balances
+let agentEth = null;       // latest agent Arbitrum native ETH balance, from /balances
 const BALANCE_POLL_MS = 12000;
 
 function log(msg) { $("log").textContent = msg; }
@@ -348,6 +360,8 @@ async function refreshBalances() {
     const a = j.agent_arbitrum || {};
     setBal("bal-agent-usdc", "error" in a ? "—" : fmt(a.usdc, 2), "error" in a ? "" : "USDC");
     setBal("bal-agent-eth", "error" in a ? "—" : fmt(a.eth, 5), "error" in a ? "" : "ETH");
+    agentEth = "error" in a ? null : Number(a.eth);
+    $("weavail").textContent = agentEth == null ? "—" : fmt(agentEth, 5);
 
     const hl = j.hyperliquid || {};
     setBal("bal-hl", "error" in hl ? "—" : "$" + fmt(hl.account_value, 2), "");
@@ -369,6 +383,7 @@ async function refreshBalances() {
 
 function setEnabled(on) {
   $("deposit").disabled = $("withdraw").disabled = $("wmax").disabled =
+    $("withdraweth").disabled = $("wemax").disabled =
     $("giveup").disabled = $("refreshlogs").disabled = $("signclaim").disabled = !on;
 }
 
@@ -479,8 +494,19 @@ $("withdraw").onclick = () => {
   }
   postAuthed("/withdraw", "withdraw", { amount: v });
 };
+$("wemax").onclick = () => { if (agentEth != null) $("weamount").value = agentEth; };
+$("withdraweth").onclick = () => {
+  const raw = $("weamount").value.trim();
+  // Blank, or an amount at/above the full balance, means "sweep everything" -- send no amount so
+  // the harness reserves gas itself (it can't leave the whole balance, gas has to come from it).
+  if (raw === "") { postAuthed("/withdraw-eth", "withdraw-eth", {}); return; }
+  const v = Number(raw);
+  if (!(v > 0)) { log("enter an amount greater than 0"); return; }
+  if (agentEth != null && v >= agentEth) { postAuthed("/withdraw-eth", "withdraw-eth", {}); return; }
+  postAuthed("/withdraw-eth", "withdraw-eth", { amount: v });
+};
 $("giveup").onclick = () => {
-  if (confirm("Close all positions and withdraw everything to your master account? This stops the agent permanently.")) {
+  if (confirm("Close all positions and withdraw everything (USDC and ETH) to your master account? This stops the agent permanently.")) {
     postAuthed("/giveup", "giveup", null);
   }
 };

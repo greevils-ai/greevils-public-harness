@@ -32,6 +32,7 @@ import threading
 import time
 import zipfile
 from datetime import datetime, timezone
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
@@ -97,6 +98,20 @@ USDC_ADDRESS = Web3.to_checksum_address("0xaf88d065e77c8cc2239327c5edb3a432268e5
 HL_BRIDGE_ADDRESS = Web3.to_checksum_address("0x2df1c51e09aecf9cacb7bc98cb1742757f163df7")
 USDC_DECIMALS = 6
 MIN_DEPOSIT_USDC = 5.0
+# Gas units for a native-ETH value transfer (empty calldata). estimate_gas is used at send time;
+# this is only the fallback if that RPC call fails. When sweeping the WHOLE ETH balance we hold
+# back this multiple of the computed fee, so Arbitrum's fluctuating L1-data surcharge can't push
+# the real cost past what we reserved and strand the tx for insufficient funds (dust is left behind).
+ETH_TRANSFER_GAS = 21000
+ETH_SWEEP_FEE_BUFFER = 2.0
+# Arbitrum's base fee drifts between sampling gas_price and the tx landing; a sampled price can end
+# up just under the block base fee and get rejected ("max fee per gas less than block base fee").
+# We submit at this multiple of the sampled price for headroom -- overpaying is free on Arbitrum,
+# which charges the actual base fee regardless of the ceiling we set.
+GAS_PRICE_BUFFER = 2.0
+# ETH always left behind in the agent account on a max/give-up sweep -- a safety cushion on top of
+# the gas reserve so the account is never fully drained.
+MIN_ETH_RESERVE_ETH = "0.00001"
 # Minimal ERC-20 ABI: just balanceOf + transfer, which is all the deposit path needs.
 ERC20_ABI = [
     {"name": "balanceOf", "type": "function", "stateMutability": "view",
@@ -287,6 +302,63 @@ def withdraw_amount(exchange, account, master_account: str, amount_usdc: float) 
     return {"status": "withdrawn", "amount_usdc": amount, "destination": master_account}
 
 
+def withdraw_eth_amount(account, master_account: str, amount_eth: Optional[float]) -> dict:
+    """Send native Arbitrum ETH from the TEE account to master_account.
+
+    This is a plain on-chain value transfer (the ETH is the agent's gas balance sitting on
+    Arbitrum), NOT a Hyperliquid bridge withdrawal like the USDC path. `amount_eth=None` sweeps the
+    whole balance minus a gas reserve and a small safety cushion (MIN_ETH_RESERVE_ETH is always left
+    behind); a number sends exactly that much. The destination is ALWAYS master_account (the
+    authorized signer), never a caller-supplied address -- exactly like give-up and the USDC
+    withdraw, so the amount is the only participant-controlled field. Gas is deducted from the agent
+    account, so a partial withdraw needs `amount + fee` to fit inside the balance.
+    """
+    dest = Web3.to_checksum_address(master_account)
+    w3 = Web3(Web3.HTTPProvider(ARBITRUM_RPC_URL))
+    balance_wei = w3.eth.get_balance(account.address)
+    # Bump above the sampled price so a base-fee tick between here and inclusion can't reject the tx.
+    gas_price = int(w3.eth.gas_price * GAS_PRICE_BUFFER)
+    try:
+        # The actual gas for this send, including Arbitrum's L1-data surcharge folded into gas units.
+        gas_limit = w3.eth.estimate_gas({"from": account.address, "to": dest, "value": 1})
+    except Exception:
+        gas_limit = ETH_TRANSFER_GAS
+    fee_wei = gas_price * gas_limit
+
+    if amount_eth is None:
+        # Sweep everything, holding back a buffered fee (so L1-cost drift can't overrun the reserve)
+        # plus a fixed safety cushion that always stays in the account.
+        reserve_wei = int(fee_wei * ETH_SWEEP_FEE_BUFFER) + Web3.to_wei(
+            Decimal(MIN_ETH_RESERVE_ETH), "ether")
+        value_wei = balance_wei - reserve_wei
+        if value_wei <= 0:
+            raise ValueError(f"ETH balance ({float(Web3.from_wei(balance_wei, 'ether'))} ETH) does "
+                             f"not cover the gas fee plus the {MIN_ETH_RESERVE_ETH} ETH reserve")
+    else:
+        if not isinstance(amount_eth, (int, float)) or isinstance(amount_eth, bool) or amount_eth <= 0:
+            raise ValueError("amount must be a positive number of ETH")
+        value_wei = int(Web3.to_wei(Decimal(str(amount_eth)), "ether"))
+        if value_wei + fee_wei > balance_wei:
+            raise ValueError(f"amount ({amount_eth} ETH) plus gas exceeds the ETH balance "
+                             f"({float(Web3.from_wei(balance_wei, 'ether'))} ETH)")
+
+    tx = {
+        "from": account.address,
+        "to": dest,
+        "value": value_wei,
+        "nonce": w3.eth.get_transaction_count(account.address),
+        "chainId": ARBITRUM_CHAIN_ID,
+        "gas": gas_limit,
+        "gasPrice": gas_price,
+    }
+    signed = account.sign_transaction(tx)
+    tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
+    amount = float(Web3.from_wei(value_wei, "ether"))
+    print(f"{_ts()} withdrew {amount} ETH to {dest} (Arbitrum), tx={tx_hash.hex()}", flush=True)
+    return {"status": "withdrawn", "amount_eth": amount, "destination": dest,
+            "tx_hash": tx_hash.hex()}
+
+
 # Wind-down may be triggered from the API thread (POST /giveup) or the main thread (shutdown).
 # This lock + flag make it run its work at most once.
 _wind_down_lock = threading.Lock()
@@ -342,7 +414,18 @@ def emergency_exit(exchange, account, master_account: str) -> dict:
     except Exception as e:
         print(f"{_ts()} withdrawal failed: {e}", flush=True)
 
-    return {"status": "wound_down", "closed": closed, "withdrawn_usdc": withdrawn}
+    # Sweep the agent's native Arbitrum ETH (its leftover gas balance) to master_account too.
+    # Independent of the USDC sweep above -- the ETH is already on Arbitrum, so it settles now
+    # rather than after the bridge delay. Best-effort: a failure here doesn't undo the USDC sweep.
+    eth_withdrawn = 0.0
+    try:
+        result = withdraw_eth_amount(account, master_account, None)
+        eth_withdrawn = result["amount_eth"]
+    except Exception as e:
+        print(f"{_ts()} ETH sweep failed: {e}", flush=True)
+
+    return {"status": "wound_down", "closed": closed, "withdrawn_usdc": withdrawn,
+            "withdrawn_eth": eth_withdrawn}
 
 
 # =============================================================================
@@ -483,8 +566,9 @@ def build_app(account, exchange, master_account: str, agent_hash: str, harness_h
       GET  /balances   -- agent Arbitrum + Hyperliquid balances; public
       GET  /challenge  -- issue a one-time auth nonce; public
       POST /deposit    -- move the account's Arbitrum USDC into Hyperliquid; authenticated
-      POST /withdraw   -- withdraw a specific amount to MASTER_ACCOUNT (agent keeps running); authenticated
-      POST /giveup     -- close positions, withdraw to MASTER_ACCOUNT, stop; authenticated
+      POST /withdraw     -- withdraw a specific USDC amount to MASTER_ACCOUNT (agent keeps running); authenticated
+      POST /withdraw-eth -- withdraw native ETH (specific amount, or all) to MASTER_ACCOUNT; authenticated
+      POST /giveup       -- close positions, withdraw USDC + ETH to MASTER_ACCOUNT, stop; authenticated
       POST /sign-claim -- sign an on-chain ownership claim for a hotkey; authenticated
     """
     app = FastAPI()
@@ -603,6 +687,26 @@ def build_app(account, exchange, master_account: str, agent_hash: str, harness_h
             except Exception as e:
                 raise HTTPException(status_code=400, detail=str(e))
 
+    @app.post("/withdraw-eth")
+    def withdraw_eth(body: Optional[dict] = Body(default=None),
+                     x_auth_nonce: Optional[str] = Header(default=None),
+                     x_auth_signature: Optional[str] = Header(default=None)):
+        # Partial native-ETH withdrawal: move the agent's Arbitrum ETH to MASTER_ACCOUNT WITHOUT
+        # giving up -- positions stay open and the agent keeps running. A null/blank amount sweeps
+        # the whole ETH balance minus gas. Same fixed destination as give-up (master_account); the
+        # amount is the only participant-controlled field. Held under trade_lock so this Arbitrum
+        # send doesn't collide with a deposit on the account nonce.
+        authorize("withdraw-eth", x_auth_nonce, x_auth_signature)
+        if given_up.is_set():
+            raise HTTPException(status_code=409,
+                                detail="agent has given up; wind-down already sweeps the balance")
+        amount = (body or {}).get("amount")
+        with trade_lock:
+            try:
+                return withdraw_eth_amount(account, master_account, amount)
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=str(e))
+
     @app.post("/giveup")
     def giveup(x_auth_nonce: Optional[str] = Header(default=None),
                x_auth_signature: Optional[str] = Header(default=None)):
@@ -643,7 +747,7 @@ def serve_api(account, exchange, master_account: str, agent_hash: str, harness_h
     threading.Thread(target=server.run, daemon=True).start()
     print(f"{_ts()} serving participant API on :{port} "
           f"(GET /, /agent, /harness, /address, /balances, /challenge, /logs, "
-          f"POST /deposit, /giveup, /sign-claim)", flush=True)
+          f"POST /deposit, /withdraw, /withdraw-eth, /giveup, /sign-claim)", flush=True)
 
 
 # =============================================================================
